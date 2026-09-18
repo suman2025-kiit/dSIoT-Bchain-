@@ -144,3 +144,90 @@ print(vr.drift_flag)  # True
 
 **File:** [sensor\_validation.py](sandbox:/mnt/data/sensor_validation.py)
 
+Consumer-SIoT-Chain: Tables VII–IX, Table XVI, and Figure 6
+
+This repository contains reproducibility code and manuscript-ready LaTeX for:
+
+Table VII — scalability under the common experimental environment;
+
+Table VIII — A1–A7 ablation analysis;
+
+Table IX — one-factor-at-a-time parameter sensitivity;
+
+Table XVI — unlinkability under four attacker views; and
+
+Figure 6 — scalability and ablation outputs corresponding to Tables VII and VIII.
+
+Important evidence status
+
+The supplied manuscript reports Tables VII and VIII as measured summaries. Its present Tables IX and XVI are explicitly illustrative. Accordingly, the repository does not represent their example values as measured evidence. Table IX is generated only after complete run-level results are supplied. Replace Table XVI's example CSV with measurements before changing its caption from “Illustrative” to “Measured.”
+
+Experimental protocol
+
+The manuscript environment uses an Intel Core i7-12700H (14 cores), 32-GB RAM, Ubuntu 22.04, Python 3.10.12, scikit-learn 1.3.2, Hyperledger Indy 1.16.0, and four validators. Each configuration uses five excluded warm-up runs and 30 measured executions: seeds {11,23,37,51,79}, six executions per seed. The replay workload uses 100 events/s, malicious-node ratios {5,10,15,20}%, mean degrees {4,8,12}, and Gaussian noise N(0,0.05²).
+
+Installation
+
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+
+Generate all available outputs
+
+python scripts/generate_all.py
+
+Generated files are placed in outputs/:
+
+table_vii.tex
+table_viii.tex
+table_ix.tex                 # only after complete run-level data exist
+table_ix_README.txt          # otherwise explains missing measurements
+table_xvi.tex
+figure6_scalability_ablation.png
+figure6_scalability_ablation.pdf
+
+Table IX: required sensitivity executions
+
+Use the complete A7 framework and vary exactly one parameter at a time:
+
+epsilon:     0.2, 0.4, 0.6, 0.8, 1.0
+minPts:      3, 5, 8, 10
+lambda:      0.1, 0.3, 0.5, 0.7, 0.9
+gamma:       0.1, 0.3, 0.5, 0.7, 0.9
+rho_m:       0, 0.1, 0.2, 0.3, 0.4
+mean_degree: 4, 8, 16, 32
+tau_c:       1, 5, 10, 20
+tau_a:       1, 5, 10, 20
+
+For every tested value, keep all remaining parameters frozen, perform five excluded warm-ups, and record 30 measured executions. Duplicate each row in data/table_ix_sensitivity_template.csv for seeds {11,23,37,51,79} and repeats 1–6; fill F1, FAR, convergence epochs, complete-epoch latency, and linkability. The generator computes the sample SD and two-sided 95% Student-t CI:
+
+mean ± t(0.975,n-1) × SD/sqrt(n)
+
+Do not derive sensitivity values from Table VIII.
+
+Table XVI: unlinkability experiment
+
+Populate data/unlinkability_runs_template.csv with run-level attacker accuracy, AUC, NMI, and linkability L for external-observer, validator, gateway, and compromised-edge views. Use the same 30-execution protocol. Replace table_xvi_unlinkability_example.csv with the aggregated run-derived results before making empirical privacy claims.
+
+Overleaf integration
+
+Add the following packages:
+
+\usepackage{booktabs}
+\usepackage{adjustbox}
+\usepackage[table]{xcolor}
+\usepackage{graphicx}
+
+Then insert the generated tables using \input{outputs/table_vii.tex} and corresponding filenames. Insert Figure 6 with:
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{outputs/figure6_scalability_ablation.pdf}
+\caption{Scalability and ablation outputs of the Consumer-SIoT-Chain framework under the common experimental environment.}
+\label{fig:scalability_ablation_output}
+\end{figure*}
+
+Timing boundary
+
+Table VII and Figure 6 use complete-epoch latency. The separately reported 5.02±0.18 ms [4.95,5.09] value is per-event edge latency at n=100 and must not replace the complete-epoch result 74.8±2.7 ms [73.79,75.81]<img width="1674" height="925" alt="Tabular_output_1 (1)" src="https://github.com/user-attachments/assets/f700bd09-6953-425f-8d6e-667d144611a7" />
+
