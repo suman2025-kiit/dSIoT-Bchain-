@@ -218,16 +218,140 @@ Add the following packages:
 \usepackage[table]{xcolor}
 \usepackage{graphicx}
 
-Then insert the generated tables using \input{outputs/table_vii.tex} and corresponding filenames. Insert Figure 6 with:
+# Consumer-SIoT-Chain: reproducible research prototype
 
-\begin{figure*}[!t]
-\centering
-\includegraphics[width=\textwidth]{outputs/figure6_scalability_ablation.pdf}
-\caption{Scalability and ablation outputs of the Consumer-SIoT-Chain framework under the common experimental environment.}
-\label{fig:scalability_ablation_output}
-\end{figure*}
+This repository implements the **off-chain algorithms and evaluation workflow** described in the 9 December 2026 manuscript. It is a runnable reference implementation, not a reproduction of the manuscript's reported measurements or a deployed security product. It **does not contain private physical traces, an AnonCreds issuer, an Indy validator network, or the authors' original run-level logs**. Do not cite the synthetic demonstration outputs as physical, replay-of-physical, privacy, or attack-resistance results.
 
-Timing boundary
+## Included
+
+| Manuscript component | Code |
+| --- | --- |
+| Algorithm 1: uniqueness check, proof of possession, duplicate and revoked enrollment | `identity.py` (local **simulation** with Ed25519 and issuer HMAC; no anonymous credential) |
+| Algorithm 2: closed-loop sensor/actuator score, nonce/freshness checks, feedback and optional redundant sensor | `validation.py` |
+| Eqs. (18), (25)--(29): frozen 11D features, Euclidean DBSCAN, directed transitions, sampled truncated hitting times, bounded input/reputation/final trust | `features.py`, `graph.py`, `trust.py` |
+| Algorithm 4: admission, per-epoch trust and policy, batch integrity hashes and ledger receipts | `experiment.py`, `ledger.py` |
+| Reviewer-requested full-minus-one ablations | `Mask` and `ablate_case()`; **new runs only**, no reuse of historical Table IX rows |
+| Eqs. (22)--(23): class counts, TP/FN/FP/TN, P/Q/F1/FAR/FRR | `metrics.py`, per-run JSONL decisions |
+| Grouped uncertainty and paired effect | `stats.py` (five seed means are the inference units, not 30 presumed independent observations) |
+| Eight attack definitions and injections | `attacks.py`, **synthetic software checks**, not measured resistance |
+| Table XVIII linkage protocol | `privacy.py`, on **supplied identity/traffic traces only**; NMI and mutual-information L remain unset |
+| Optional service boundary | `external.py`, HTTPS clients for a separately deployed credential verifier and ledger service |
+
+## Install and try it
+
+Python 3.10 or newer is required. Create a virtual environment and install the package:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate          # Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install -e .
+python -m unittest discover -s tests -v
+```
+
+Generate a **synthetic** five-device case and execute the pipeline:
+
+```bash
+consumer-siot demo --output results/demo --seed 11
+consumer-siot verify-ledger --input results/demo/full/local_audit.jsonl
+consumer-siot ablate --input results/demo/synthetic_case.json --output results/ablation
+consumer-siot attack-demo --output results/attack-demo --seed 11
+```
+
+Inspect `results/demo/full/decisions.jsonl`, `summary.json`, and the local audit receipt. In this demonstration, the threshold `0.6`, input profiles, attacks, and device signing keys are **synthetic fixtures**. The real paper's decision threshold has not been provided in the PDF; calibrate it on validation data rather than copying `0.6` into a manuscript result.
+
+## Use actual research data
+
+1. Format your five-device event templates as a case JSON with keys `provenance`, `devices`, `enrollments`, `approved_attestations`, `attack_manifest`, `epochs`, `scaler`, and `decision_threshold`. The synthetic case generated above is a complete schema example. Set `provenance` to `physical` only if the input really comes from physical logs and preserve the source trace IDs. The prespecified manifest lists attacker IDs and active epochs; the runner rejects ground-truth labels that disagree with it. Each epoch has events (`src`, `dst`, `weight`, `kind`, `timestamp`, `event_id`), optional `validation` samples, independently annotated `malicious` device IDs, and separately annotated ordinary `faults`. The labels do not enter the trust pipeline.
+2. Freeze the feature bounds using training data only. Provide one JSONL record per training device-epoch with all 11 keys `R,E,L,C,S,G,J,V,U,A,P`:
+
+   ```bash
+   consumer-siot fit-scaler --training-jsonl training_features.jsonl --output frozen_scaler.json
+   ```
+
+   Paste the resulting object into `case["scaler"]`. Select an explicit, independently measured privacy proxy for `P`; **do not compute it from an unmeasured mutual-information linkability value**. Missing values use the *training* median and are reported in the run summary.
+3. Produce validation-only scores and labels, one JSON object per line: `{"score": 0.41, "malicious": true}`. Choose the decision threshold before testing:
+
+   ```bash
+   consumer-siot calibrate --validation-jsonl validation_scores.jsonl --output threshold.json
+   ```
+
+   Copy `decision_threshold` into the case JSON and freeze it. The deterministic tie rule chooses the smallest threshold among equal validation F1 scores.
+4. Set a **private, random** issuer key before processing non-synthetic data. The simulator's fixed demo key is refused for physical or replay-provenance cases:
+
+   ```bash
+   export SIOT_ISSUER_KEY_HEX="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+   consumer-siot run --input case.json --output results/run-11 --seed 11
+   ```
+
+   This key is used **only** by the local issuer simulator. Use the external AnonCreds verifier for real presentations. No key or protected wallet should be committed to Git.
+
+The `case.json` can specify `parameters` with `walks_per_pair`, `horizon`, `kappa`, and the frozen values from `TrustParameters`. The code implements one explicit intrinsic/context choice: intrinsic is the mean of normalized `R,E,L,C`, and contextual is the mean of `S,G,J,U,A,P`; `V` comes from closed-loop validation. **The manuscript does not fully fix these subscore formulas**, so freeze and justify this choice before asserting a numerical match to its tables.
+
+### Logical replay and paired ablations
+
+Create logical nodes by resampling a five-device template. The topology, Gaussian perturbation, identities, attack labels, event streams, and cloned actuator acknowledgments are *generated*; cloned `ack_verified` flags are simulation inputs, not real signatures from new devices. A synthetic source remains `synthetic`; a documented physical template produces `replay` provenance and still represents logical nodes, not physical deployment:
+
+```bash
+consumer-siot generate-replay --template results/demo/synthetic_case.json \
+  --nodes 100 --epochs 3 --degree 4 --malicious-ratio 0.10 \
+  --noise-sigma 0.05 --seed 11 --output results/replay100.json
+consumer-siot run --input results/replay100.json --output results/replay100
+```
+
+For grouped, paired experiments (potentially **computationally expensive** at 1,000 nodes because hitting-time work scales with ordered within-cluster pairs):
+
+```bash
+consumer-siot sweep --template results/demo/synthetic_case.json --nodes 10 \
+  --epochs 3 --seeds 11 23 37 51 79 --repetitions 6 \
+  --walks 4 --horizon 8 --output results/sweep
+consumer-siot compare --records results/sweep/sweep_records.jsonl \
+  --reference full --variant minus_validation --metric f1 \
+  --output results/paired_validation.json
+```
+
+The generated sweep is **synthetic**. Replace its generator with genuine frozen physical templates and attack manifest before reporting experimental conclusions. The `--walks 4 --horizon 8` settings are a resource-conscious example, **not** the manuscript's measured implementation. For each paired case the full and five minus-one variants use identical events, graph, roster, revocation states, threshold, and epoch boundary. The program asserts that removing audit writes or changing only the identity presentation cannot change trust scores in the absence of a feedback path. In particular, it will not fabricate the A6--A7 F1 difference printed in Table IX.
+
+### Privacy traces
+
+`privacy-eval` consumes a JSONL trace with 100 real identities, ten epochs per identity, and one record per attacker view and condition. Same-identity and different-identity test pairs have matched epoch gaps. A record looks like:
+
+```json
+{"condition":"fixed","view":"external","identity":"hidden-truth-001","epoch":1,"public_id":"observed-id","metadata":{"traffic_timing":0.12,"packet_size":192,"ledger_metadata":0.4}}
+```
+
+Use `rotating` for the matched pseudonym condition and the other view-specific numeric features named in `privacy.py`. The sealed `identity` field is for pair sampling and evaluation, not a model input. The routine splits identities 50/20/30 into training/validation/test, chooses a pair-linkage threshold on validation identities, and reports balanced test accuracy and ROC--AUC. Specify the observed epoch duration and whether identifiers are actually public to that attacker:
+
+```bash
+consumer-siot privacy-eval --input real_linkage_traces.jsonl \
+  --view external --condition fixed --epoch-seconds 5 \
+  --public-ids-visible --output results/privacy-fixed.json
+```
+
+Repeat for each view and for the rotating condition with matched identities/traffic, and across **independent identity and traffic realizations** for uncertainty. This tool does not estimate NMI or Eq. (8)/(36) mutual-information linkability `L`; the corresponding JSON fields are `null`. It does not provide a privacy claim from a protocol alone.
+
+### Attack manifest and units
+
+`attack-demo` injects Sybil (invalid admission attempt), replay (duplicate event), on--off (alternating malicious epochs), bad-mouthing (negative feedback about a benign target), ballot stuffing (positive feedback about a malicious target), trust inflation (reciprocal high-weight interactions), whitewashing (re-enrollment after revocation), and collusion (coordinated false evidence). It writes **synthetic** per-attack traces and operational success definitions. The attempt-level rate for Sybil/replay/whitewashing is separate from device-epoch FAR. Supply a real attack schedule, targets, signed events, and source traces before claiming detection rates against those threats. The synthetic injector exercises software pathways and is not a substitute for the eight requested experiments.
+
+## Boundaries and deployment adapters
+
+- `LocalAuditLedger` is a tamper-evident local JSONL hash chain. It does **not** implement a decentralized ledger, four RBFT validators, consensus, finality, or Indy transactions. The manuscript's `842 ± 35 ms` submission time is not measured or asserted here. `BatchAnchor` retains a batch until a writer returns a receipt.
+- `DemoIssuer` checks an Ed25519 enrollment signature, issuer-scoped uniqueness, and revocation, then emits demonstration identifiers. Its rotating IDs are **linkable by the issuer** and are **not AnonCreds presentations or zero-knowledge proofs**. `minus_anonymous_presentation` uses authenticated static IDs with fresh signed challenges while keeping the same roster and revocations.
+- For a separately deployed verifier and ledger bridge, pass `--presentation-service https://... --ledger-service https://...` to `consumer-siot run`. The first endpoint must implement `POST /v1/presentations/verify` and return `{ "verified": true, "revoked": false }` **only after cryptographic proof, nonce, and revocation verification**. Supply `case["presentations"][epoch][device_id]`. The second implements `POST /v1/anchors` with `{ "kind": ..., "payload_hash": ... }` and returns `{ "accepted": true, "receipt": "..." }` after ledger submission. Use an authenticated bearer token via `SIOT_SERVICE_TOKEN`. These services and the Indy transaction formats are **not** in this repository; `external.py` only sends requests. The simulated admission snapshot still needs replacing for production.
+- Sensor/actuator `ack_verified` is a trusted input from a separate signature verifier. The code also enforces nonce uniqueness and freshness. Never accept an unverified boolean supplied by an untrusted device in a deployment.
+- The measured timing in `summary.json` is local **edge epoch** wall time on the machine executing the code. It excludes blockchain confirmation, authentic credential issuance, network jitter, and physical I/O. It will not reproduce the paper's `5.02 ms` per-event or `74.8 ms` complete-epoch values merely by running the fixture.
+
+The official [scikit-learn 1.3.2 DBSCAN API](https://scikit-learn.org/1.3/modules/generated/sklearn.cluster.DBSCAN.html) documents the Euclidean `eps`/`min_samples` call. The [AnonCreds-rs project](https://github.com/anoncreds/anoncreds-rs) implements the AnonCreds v1.0 **specification**; its Python package version is a separate number. The [Indy node project](https://github.com/hyperledger-indy/indy-node) documents its ledger and RBFT heritage. No claim is made that a local JSONL file is an Indy ledger.
+
+## Outputs and manuscript verification
+
+Every run saves the declared provenance, decision threshold, seed, mask, parameters, class counts and TP/FN/FP/TN, scores and labels for each device-epoch, missing-feature flags, per-epoch timing, and audit commitments. A ratio with a zero denominator is JSON `null`. To substantiate a revision, supply the physical acquisition log and fault annotations, numerical validation threshold, the actual injection manifest, 30 trace-level run records, matched ablation configurations, independent seed-group uncertainty, external credential and ledger receipts, and measured privacy/stress/attack traces. **None of these is synthesized by this repository as if observed.**
+
+## Reproducibility and contributions
+
+Run `python -m unittest discover -s tests -v` before pushing. The GitHub Actions workflow runs the same tests on Python 3.10. Please add an explicit license and research-data access policy before publishing; none is assumed here. For the manuscript, cite the recorded commit SHA, environment lockfile, input trace hashes, and exact commands, and keep any personal data, wallets, private keys, and raw protected telemetry outside the repository.
+
+
 
 Table VII and Figure 6 use complete-epoch latency. The separately reported 5.02±0.18 ms [4.95,5.09] value is per-event edge latency at n=100 and must not replace the complete-epoch result 74.8±2.7 ms [73.79,75.81]<img width="1674" height="925" alt="Tabular_output_1 (1)" src="https://github.com/user-attachments/assets/f700bd09-6953-425f-8d6e-667d144611a7" />
 
